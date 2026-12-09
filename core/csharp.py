@@ -64,13 +64,30 @@ _CONTROL_HEAD = re.compile(
     r"|IF\s+'?@\w|IF\s+NOT\s+'?@\w"
     r"|BEGIN\s+(?:DECLARE\s+@|IF\b|SET\s+@|SELECT\b|INSERT\b|UPDATE\b|DELETE\b|DROP\b|CREATE\b|WITH\b|TRUNCATE\b))",
     re.IGNORECASE)
-_CONTROL_BODY = re.compile(
-    r"\bSELECT\b.*?\bFROM\b|\bINSERT\s+INTO\b|\bUPDATE\b.*?\bSET\b|\bDELETE\s+FROM\b", re.IGNORECASE | re.DOTALL)
+# Linear time on purpose. The old one-regex form `\bSELECT\b.*?\bFROM\b|...` rescanned to the end
+# of the text from EVERY `SELECT` that had no later FROM: 10 s on a 160 KB literal. Finding the
+# first opener once and then searching for its closer after it matches exactly the same inputs.
+_CONTROL_FIRST = re.compile(r"\bINSERT\s+INTO\b|\bDELETE\s+FROM\b", re.IGNORECASE)
+_SELECT = re.compile(r"\bSELECT\b", re.IGNORECASE)
+_FROM = re.compile(r"\bFROM\b", re.IGNORECASE)
+_UPDATE = re.compile(r"\bUPDATE\b", re.IGNORECASE)
+_SET = re.compile(r"\bSET\b", re.IGNORECASE)
+
+
+def _opener_then_closer(text: str, opener: re.Pattern, closer: re.Pattern) -> bool:
+    start = opener.search(text)
+    return bool(start and closer.search(text, start.end()))
+
+
+def _control_body(text: str) -> bool:
+    return bool(_CONTROL_FIRST.search(text)
+                or _opener_then_closer(text, _SELECT, _FROM)
+                or _opener_then_closer(text, _UPDATE, _SET))
 _ENDS_WITH_END = re.compile(r"\bEND\s*;?\s*$", re.IGNORECASE)
 
 
 def _control_batch(text: str) -> bool:
-    if not (_CONTROL_HEAD.match(text) and _CONTROL_BODY.search(text)):
+    if not (_CONTROL_HEAD.match(text) and _control_body(text)):
         return False
     return not re.match(r"^[\s;]*BEGIN\b", text, re.IGNORECASE) or bool(_ENDS_WITH_END.search(text))
 
@@ -148,6 +165,25 @@ _FRAGMENT_STRONG = re.compile(
 _FRAGMENT_OPERATOR = re.compile(r"(?:=|<>|!=|>=|<=|<|>)")
 
 
+def _strip_block_comments(text: str) -> str:
+    """Blank out `/* ... */` (same result as re.sub(r"/\\*.*?\\*/", " ", DOTALL)) in linear time:
+    the regex rescanned to the end from every unclosed `/*`. Once one `/*` has no closer,
+    no later one has either."""
+    out, pos = [], 0
+    while True:
+        start = text.find("/*", pos)
+        if start < 0:
+            break
+        end = text.find("*/", start + 2)
+        if end < 0:
+            break
+        out.append(text[pos:start])
+        out.append(" ")
+        pos = end + 2
+    out.append(text[pos:])
+    return "".join(out)
+
+
 def tsql_markers(text: str) -> list[str]:
     """T-SQL constructs present in `text`, de-duplicated, in a stable order.
 
@@ -157,7 +193,7 @@ def tsql_markers(text: str) -> list[str]:
     `+=` tails and local-variable SQL that this list alone never flagged."""
     from core import markers
     stripped = re.sub(r"--[^\n]*", " ", text)
-    stripped = re.sub(r"/\*.*?\*/", " ", stripped, flags=re.DOTALL)
+    stripped = _strip_block_comments(stripped)
     found = [label for rx, label in _MARKER_RES if rx.search(stripped)]
     hard, _soft = markers.find(text)
     for label in hard:
