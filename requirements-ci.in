@@ -1,0 +1,7 @@
+# Input for requirements-ci.lock (hashed, cross-platform). The exact pins live
+# in the three files below; this file only joins them. Regenerate with:
+#   uv pip compile requirements-ci.in --universal --python-version 3.12 \
+#       --generate-hashes -o requirements-ci.lock
+-r requirements.txt
+-r requirements-dev.txt
+-r requirements-build.txt
