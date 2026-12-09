@@ -2,7 +2,9 @@
 
 SAFETY RULES -- this edits source files, so it is deliberately conservative:
 
-  1. A `.bak` copy is written before a file is modified for the first time.
+  1. A `.bak` copy is written before EVERY modification (`.bak`, `.bak.1`, ...), the
+     new content goes to a temp file and replaces the original atomically, and
+     a symlinked file is refused (core/safeio.py).
   2. A query is rewritten ONLY when its conversion is usable -- PostgreSQL
      syntax VALID and zero ERROR findings. Anything doubtful is left exactly as
      it was and reported, so a broken query is never planted in your source.
@@ -17,19 +19,18 @@ Use dry_run=True to see exactly what would happen without touching anything.
 from __future__ import annotations
 
 import codecs
-import shutil
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from core import csharp, interpolation, orchestrator
+from core import csharp, interpolation, orchestrator, safeio
 from core.models import ConversionResult, Severity
 
 MAX_WORKERS = 8
 MAX_FILE_BYTES = 5 * 1024 * 1024      # skip anything implausible for source
-BACKUP_SUFFIX = ".bak"
+BACKUP_SUFFIX = safeio.BACKUP_SUFFIX
 
 # Last-resort decode for source Visual Studio saved in the Windows ANSI code
 # page. cp1252 gives every byte 0x00-0xFF a meaning, so it never raises.
@@ -286,18 +287,16 @@ def _process(path: Path, dry_run: bool) -> FileReport:
         return report
 
     try:
-        backup = path.with_suffix(path.suffix + BACKUP_SUFFIX)
-        if not backup.exists():
-            shutil.copy2(path, backup)
         # Same encoding it was read with, so the only bytes that move are the
         # SQL literals themselves.
         #
-        # newline="" is LOAD-BEARING. read_source() decodes bytes directly, so
-        # `text` still holds the file's real "\r\n"; the default newline=None
-        # would translate every "\n" to os.linesep and turn each of those into
-        # "\r\r\n" -- one extra CR per run, compounding on every rescan.
-        with path.open("w", encoding=report.encoding, newline="") as handle:
-            handle.write(csharp.replace_literals(text, replacements))
+        # No newline translation is LOAD-BEARING. read_source() decodes bytes
+        # directly, so `text` still holds the file's real "\r\n"; translating
+        # "\n" to os.linesep would turn each into "\r\r\n" -- one extra CR
+        # per run, compounding on every rescan. safeio writes the encoded
+        # bytes as they are (temp file + atomic replace, backup on every run).
+        backup = safeio.rewrite_with_backup(
+            path, csharp.replace_literals(text, replacements), report.encoding)
         report.backup = backup
         report.status = REWRITTEN
     except (OSError, UnicodeEncodeError) as exc:

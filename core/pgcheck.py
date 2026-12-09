@@ -42,14 +42,13 @@ Literals that still carry T-SQL are NOT touched here -- they are listed as
 from __future__ import annotations
 
 import re
-import shutil
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from core import autofix, csharp, interpolation, markers, pgfixes, resolvability, scan, totalrecords, validator, profile
+from core import autofix, csharp, interpolation, markers, pgfixes, resolvability, safeio, scan, totalrecords, validator, profile
 from core.models import Severity, Warning
 
 FIXED = "FIXED"
@@ -557,11 +556,8 @@ def _process(path: Path, dry_run: bool) -> FileReport:
     if dry_run:
         return report
     try:
-        backup = path.with_suffix(path.suffix + scan.BACKUP_SUFFIX)
-        if not backup.exists():
-            shutil.copy2(path, backup)
-        with path.open("w", encoding=report.encoding, newline="") as handle:
-            handle.write(csharp.replace_literals(text, replacements))
+        backup = safeio.rewrite_with_backup(
+            path, csharp.replace_literals(text, replacements), report.encoding)
         report.backup = backup
     except (OSError, UnicodeEncodeError) as exc:
         report.status, report.error = FAILED, f"could not write file: {exc}"
