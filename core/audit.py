@@ -149,6 +149,16 @@ def run(root: str | Path, *, recursive: bool = True,
     return report
 
 
+_FORMULA_LEAD = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _safe_cell(value: str) -> str:
+    """Neutralize spreadsheet formula injection: a text cell that starts with
+    = + - @ TAB or CR is prefixed with a single quote so Excel/Sheets/LibreOffice
+    read it as text. Folder and file names are the realistic vector."""
+    return "'" + value if value.startswith(_FORMULA_LEAD) else value
+
+
 def write_csv(report: AuditReport, path: Path) -> Path:
     with path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle)
@@ -157,9 +167,10 @@ def write_csv(report: AuditReport, path: Path) -> Path:
         for r in report.rows:
             if r.status == "PG":
                 continue
-            writer.writerow([r.file, r.line, r.name, r.status, "live" if r.live else "DEAD",
-                             r.refs, r.size, "yes" if r.interpolated else "",
-                             "; ".join(r.hard), "; ".join(r.soft)])
+            writer.writerow([_safe_cell(r.file), r.line, _safe_cell(r.name), r.status,
+                             "live" if r.live else "DEAD", r.refs, r.size,
+                             "yes" if r.interpolated else "",
+                             _safe_cell("; ".join(r.hard)), _safe_cell("; ".join(r.soft))])
     return path
 
 
