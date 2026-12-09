@@ -1,13 +1,25 @@
 name: Release
 
 # Builds the self-contained Windows executable and attaches it to the GitHub
-# release for the tag. PyInstaller cannot cross-compile, so this must run on
-# windows-latest -- a macOS or Linux runner produces a binary that will not
-# start on the target machines.
+# release for the tag. PyInstaller cannot cross-compile, so the build job must
+# run on windows-latest -- a macOS or Linux runner produces a binary that will
+# not start on the target machines.
 #
 # Triggered by pushing a v* tag, or manually with an existing tag name (useful
 # to backfill an asset onto a release that was published before this workflow
 # existed).
+#
+# Two jobs, least privilege:
+#   build   - read-only token. Installs hash-locked dependencies, runs the
+#             tests, builds, smoke-tests, writes SHA256SUMS, uploads artifacts.
+#             Everything that executes third-party code (pip, pytest,
+#             PyInstaller) lives here, with no write access to the repo.
+#   release - the only job with a write token. Runs no project code: it checks
+#             the artifact against SHA256SUMS, attests build provenance, and
+#             publishes the exe and SHA256SUMS to the release.
+#
+# Actions are pinned by full commit SHA (the comment names the tag it was
+# resolved from). Dependabot proposes updates to both the SHAs and the pins.
 
 on:
   push:
@@ -21,31 +33,47 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     runs-on: windows-latest
+    permissions:
+      contents: read
     env:
       TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
     steps:
       - name: Check out the tagged source
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.TAG }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-          cache: pip
 
-      - name: Install dependencies
+      - name: Install hash-locked dependencies
+        # --require-hashes refuses any package whose sha256 is not in the lock,
+        # so a re-uploaded or poisoned release on PyPI cannot reach the exe.
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt -r requirements-dev.txt pyinstaller
+          python -m pip install --require-hashes --no-deps -r requirements-ci.lock
+          python -m pip check
+
+      - name: Confirm the lock matches the pinned requirements files
+        shell: bash
+        # If requirements*.txt were bumped without regenerating the lock, pip
+        # would have to install something, and --dry-run says so.
+        run: |
+          out=$(python -m pip install --dry-run --no-deps -r requirements.txt -r requirements-dev.txt -r requirements-build.txt)
+          echo "$out"
+          if echo "$out" | grep -q "Would install"; then
+            echo "requirements-ci.lock is out of date; regenerate it (see requirements-ci.in)" >&2
+            exit 1
+          fi
 
       - name: Run the test suite
         run: python -m pytest -q
@@ -65,7 +93,7 @@ jobs:
           python -m PyInstaller --onefile --console --name MsSqlToPgCheck
           --collect-all sqlglot --collect-all pglast --noconfirm app.py
 
-      - name: Smoke-test the packaged binary
+      - name: Smoke-test the console twin (stdout)
         shell: pwsh
         run: |
           $checks = @(
@@ -85,17 +113,109 @@ jobs:
             Write-Host "ok: $($c.file) -> $($c.expect)"
           }
 
-      - name: Report the packaged version
+      - name: Smoke-test the real released exe (MsSqlToPg.exe)
+        # The released file is the windowed build, which has no console, so
+        # stdout is not available. It writes its own run log and SQL dumps
+        # beside the exe (core/applog.py), and that is what we check. The twin
+        # already ran from the same folder, so clear its logs first.
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exe = (Resolve-Path .\dist\MsSqlToPg.exe).Path
+          $logs = Join-Path (Split-Path $exe) "logs"
+          if (Test-Path $logs) { Remove-Item $logs -Recurse -Force }
+
+          $version = (Select-String -Path core/version.py -Pattern '^VERSION\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+
+          $p = Start-Process -FilePath $exe -ArgumentList "--version" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Write-Error "MsSqlToPg.exe --version exited $($p.ExitCode)"; exit 1 }
+
+          $cases = @(
+            @{ file = "tests/fixtures/for_xml_path.sql"; expect = "STRING_AGG" },
+            @{ file = "tests/fixtures/merge.sql";        expect = "MERGE" }
+          )
+          foreach ($c in $cases) {
+            $f = (Resolve-Path $c.file).Path
+            $p = Start-Process -FilePath $exe -ArgumentList "`"$f`"", "--no-insights" -Wait -PassThru
+            # exit 0 = usable, 1 = needs review (expected for MERGE), 2 = bad input
+            if ($p.ExitCode -gt 1) { Write-Error "MsSqlToPg.exe $($c.file) exited $($p.ExitCode)"; exit 1 }
+          }
+
+          $log = Get-Content (Join-Path $logs "MsSqlToPg.log") -Raw
+          if ($log -notmatch [regex]::Escape("v$version")) {
+            Write-Error "SMOKE TEST FAILED: log does not mention v$version"; exit 1
+          }
+          if ($log -notmatch "syntax   : VALID") {
+            Write-Error "SMOKE TEST FAILED: real exe did not validate against the PostgreSQL grammar (pglast not bundled?)"; exit 1
+          }
+          $outs = Get-ChildItem (Join-Path $logs "runs") -Filter "*-output.sql" | ForEach-Object { Get-Content $_.FullName -Raw }
+          foreach ($c in $cases) {
+            if (-not ($outs | Where-Object { $_ -match [regex]::Escape($c.expect) })) {
+              Write-Error "SMOKE TEST FAILED: real exe output for $($c.file) lacks '$($c.expect)'"; exit 1
+            }
+            Write-Host "ok (real exe): $($c.file) -> $($c.expect)"
+          }
+          Write-Host "ok (real exe): --version exit 0, v$version logged, syntax VALID"
+
+      - name: Report the packaged version and write SHA256SUMS
+        shell: pwsh
         run: |
           .\dist\MsSqlToPgCheck.exe --version
           Get-Item .\dist\MsSqlToPg.exe | Select-Object Name, Length
+          New-Item -ItemType Directory -Path release-assets | Out-Null
+          Copy-Item .\dist\MsSqlToPg.exe release-assets\MsSqlToPg.exe
+          $h = (Get-FileHash release-assets\MsSqlToPg.exe -Algorithm SHA256).Hash.ToLower()
+          # "<hash>  <name>" with LF endings and no BOM, so `sha256sum -c` and
+          # `shasum -a 256 -c` read it on any platform.
+          $utf8 = New-Object System.Text.UTF8Encoding($false)
+          [System.IO.File]::WriteAllText("$PWD\release-assets\SHA256SUMS", "$h  MsSqlToPg.exe`n", $utf8)
+          Get-Content release-assets\SHA256SUMS
 
-      - name: Attach the executable to the release
-        uses: softprops/action-gh-release@v2
+      - name: Upload the build output for the release job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: release-assets/
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    # The only job with write access. No checkout, no pip, no project code.
+    permissions:
+      contents: write        # create/update the release and upload assets
+      id-token: write        # sign the provenance attestation (Sigstore OIDC)
+      attestations: write    # store the attestation for this repo
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
+    steps:
+      - name: Download the build output
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: release-assets
+
+      - name: Verify the artifact against SHA256SUMS
+        working-directory: release-assets
+        run: |
+          sha256sum -c SHA256SUMS
+          ls -l
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-assets/MsSqlToPg.exe
+
+      - name: Attach the executable and SHA256SUMS to the release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ env.TAG }}
-          files: dist/MsSqlToPg.exe
+          files: |
+            release-assets/MsSqlToPg.exe
+            release-assets/SHA256SUMS
           fail_on_unmatched_files: true
           # The release body is authored in the GitHub UI / API, not here --
-          # this job only supplies the binary asset.
+          # this job only supplies the binary assets.
           append_body: false
