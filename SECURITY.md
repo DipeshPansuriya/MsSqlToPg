@@ -189,3 +189,12 @@ MsSqlToPg complies with:
 
 **Last Updated**: 2026-09-06
 **Next Review**: 2026-12-06
+
+## Local data handling
+
+MsSqlToPg is an offline converter: it opens no network connection and no
+database connection. By default it writes only a compact log (sizes, verdicts,
+warnings) to `logs/`. Full copies of the SQL you convert are written to
+`logs/runs/` only if you set `MSSQLTOPG_DUMP_SQL=1`; password-like values are
+redacted in those copies, but treat the folder as sensitive and delete it when
+you are done.

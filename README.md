@@ -244,11 +244,16 @@ if that folder is read-only). **Open log folder** in the toolbar jumps there.
 | File | Contents |
 |---|---|
 | `MsSqlToPg.log` | One block per conversion: version, source, sizes, duration, syntax verdict, every warning with its line number. Rotates at 5 MB, keeps 3. |
-| `runs\<stamp>-input.sql` | The exact SQL that was converted |
-| `runs\<stamp>-output.sql` | The exact SQL produced |
+| `runs\<stamp>-input.sql` | The SQL that was converted (only with `MSSQLTOPG_DUMP_SQL=1`) |
+| `runs\<stamp>-output.sql` | The SQL produced (only with `MSSQLTOPG_DUMP_SQL=1`) |
 
-Only the last 20 runs are kept, so the folder cannot grow without bound. Inputs
-over 500,000 chars are not dumped.
+**Full SQL copies are off by default.** Pasted SQL can contain credentials,
+linked-server logins or real data, so the `runs\` files are written only when
+you set `MSSQLTOPG_DUMP_SQL=1`. Even then, values after `password`, `pwd`,
+`secret`, `token` or `api_key` are replaced with `'***'`. Only the last 20 runs
+are kept, so the folder cannot grow without bound, and inputs over 500,000
+chars are not dumped. `MsSqlToPg.log` itself holds sizes, verdicts and warnings,
+not the full SQL.
 
 The point is diagnosis after the fact: a problem can be investigated from the
 log alone, without re-running or re-pasting anything.
@@ -264,7 +269,7 @@ log alone, without re-running or re-pasting anything.
     [ERROR  ] L011: BYTEA came from T-SQL TIMESTAMP ... (line 4)
     [ERROR  ] L012: 'India Standard Time' is a Windows timezone name ... (line 18)
     [ERROR  ] L014: Date literal '31-07-2026' is DD-MM-YYYY ... (line 22)
-  sql saved: <logs>/runs/20260731-141801-921-*.sql
+  sql saved: <logs>/runs/20260731-141801-921-*.sql   (only when MSSQLTOPG_DUMP_SQL=1)
 uns60731-141801-921-*.sql
 ```
 
