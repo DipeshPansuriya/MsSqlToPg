@@ -1,2 +1,2 @@
-sqlglot==30.14.0
+sqlglot==30.38.0
 pglast==8.9
