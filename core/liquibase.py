@@ -23,7 +23,9 @@ WHAT LIQUIBASE ADDS THAT PLAIN SQL CONVERSION CANNOT KNOW
 
 SAFETY RULES -- this edits files in a customer's repository:
 
-  1. A `.bak` copy is written before a file is modified for the first time.
+  1. A `.bak` copy is written before EVERY modification (`.bak`, `.bak.1`, ...), the
+     new content goes to a temp file and replaces the original atomically, and
+     a symlinked file is refused (core/safeio.py).
   2. A twin is emitted ONLY when the conversion is usable -- PostgreSQL syntax
      VALID and zero ERROR findings. Anything doubtful is left alone and
      reported, so a broken changeset is never planted in a changelog.
@@ -42,16 +44,15 @@ Use dry_run=True to see exactly what would happen without touching anything.
 from __future__ import annotations
 
 import re
-import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from core import autofix, orchestrator, validator
+from core import autofix, orchestrator, safeio, validator
 from core.models import ConversionResult, Severity
 
-BACKUP_SUFFIX = ".bak"
+BACKUP_SUFFIX = safeio.BACKUP_SUFFIX
 MAX_FILE_BYTES = 8 * 1024 * 1024
 
 # Row statuses, mirroring core/scan.py so the UI can share tag colours.
@@ -970,16 +971,13 @@ def _process(path: Path, dry_run: bool, repair: bool = False) -> FileReport:
         return report
 
     try:
-        backup = path.with_suffix(path.suffix + BACKUP_SUFFIX)
-        if not backup.exists():
-            shutil.copy2(path, backup)
         # Same encoding it came in as: a changelog that was Windows-1252 stays
         # Windows-1252, so the diff shows only the changesets we added.
-        with open(path, "w", encoding=encoding, newline="") as handle:
-            handle.write(updated.replace("\n", newline))
+        backup = safeio.rewrite_with_backup(
+            path, updated.replace("\n", newline), encoding)
         report.backup = backup
         report.status = outcome
-    except OSError as exc:
+    except (OSError, UnicodeEncodeError) as exc:
         report.status = FAILED
         report.error = f"could not write file: {exc}"
     return report

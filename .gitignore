@@ -369,3 +369,8 @@ logs/
 project_profile.json
 boolean_columns.txt
 column_types.txt
+
+# secrets: never commit a real .env (the template .env.example stays tracked)
+.env
+.env.*
+!.env.example

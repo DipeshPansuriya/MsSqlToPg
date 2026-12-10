@@ -236,3 +236,54 @@ def test_find_sql_fragments_reports_line_numbers():
            '"(SELECT TOP 1 a FROM t WITH(NOLOCK))";\n}')
     found = csharp.find_sql_fragments(src)
     assert len(found) == 1 and found[0].line == 3
+
+
+# --------------------------------------------------------------------------
+# Performance regression: looks_like_sql must be linear on hostile input.
+# A 160 KB literal of many SELECTs and no FROM took 10.5 s (quadratic regex).
+# --------------------------------------------------------------------------
+
+import time
+
+import pytest as _pytest
+
+
+@_pytest.mark.parametrize("name, text", [
+    ("selects-no-from", "IF (@a=1) " + "SELECT 1 " * 20_000),
+    ("updates-no-set", "IF (@a=1) " + "UPDATE t " * 20_000),
+    ("commented-selects", "-- note\n" + "IF (@a=1) " + "SELECT 1 " * 20_000),
+    ("unclosed-comments", "/* x " * 30_000 + "SELECT 1"),
+])
+def test_looks_like_sql_is_linear_on_hostile_input(name, text):
+    assert len(text) >= 100_000
+    started = time.perf_counter()
+    csharp.looks_like_sql(text)
+    elapsed = time.perf_counter() - started
+    assert elapsed < 1.0, f"{name}: {elapsed:.1f}s on {len(text)} chars"
+
+
+def test_control_batch_body_detection_keeps_its_meaning():
+    # SELECT ... FROM, UPDATE ... SET, INSERT INTO, DELETE FROM across newlines
+    assert csharp.looks_like_sql("IF (@a=1) BEGIN\n SELECT x\n FROM t\nEND")
+    assert csharp.looks_like_sql("IF (@a=1) UPDATE t\n SET a = 1")
+    assert csharp.looks_like_sql("IF (@a=1) INSERT INTO t VALUES (1)")
+    assert csharp.looks_like_sql("IF (@a=1) DELETE FROM t")
+    assert not csharp.looks_like_sql("IF (@a=1) FROM t SELECT")      # FROM before SELECT
+    assert not csharp.looks_like_sql("IF (@a=1) SET a = 1 UPDATE t")  # SET before UPDATE
+
+
+def test_looks_like_sql_fragment_is_linear_with_unclosed_comments():
+    text = "/* " * 40_000 + "SELECT a FROM t"
+    started = time.perf_counter()
+    csharp.looks_like_sql_fragment(text)
+    assert time.perf_counter() - started < 1.0
+
+
+def test_block_comment_stripping_matches_the_regex_it_replaced():
+    import random
+    import re
+    rng = random.Random(7)
+    parts = ["/*", "*/", "a", " ", "\n", "/*/", "*", "/", "b"]
+    for _ in range(3000):
+        t = "".join(rng.choice(parts) for _ in range(rng.randint(0, 12)))
+        assert csharp._strip_block_comments(t) == re.sub(r"/\*.*?\*/", " ", t, flags=re.DOTALL), t

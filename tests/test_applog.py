@@ -96,8 +96,9 @@ def test_auto_corrections_are_logged(log_dir):
     assert "A001" in read_log(log_dir)
 
 
-def test_full_sql_is_recoverable_for_the_run(log_dir):
+def test_full_sql_is_recoverable_for_the_run(log_dir, monkeypatch):
     """The point of the run dumps: reconstruct the exact input and output."""
+    monkeypatch.setenv(applog.DUMP_ENV_VAR, "1")
     source = "SELECT TOP 3 marker_column FROM some_table"
     result = orchestrator.convert(source)
     applog.log_conversion(source, result, "dump-test.sql")
@@ -110,8 +111,39 @@ def test_full_sql_is_recoverable_for_the_run(log_dir):
     assert "LIMIT" in outputs[-1].read_text(encoding="utf-8").upper()
 
 
+def test_sql_is_not_written_to_disk_by_default(log_dir, monkeypatch):
+    """Security: pasted SQL can hold credentials; no full dump unless opted in."""
+    monkeypatch.delenv(applog.DUMP_ENV_VAR, raising=False)
+    source = "SELECT 'secret-marker-123' FROM t"
+    applog.log_conversion(source, orchestrator.convert(source), "nodump.sql")
+    assert not (log_dir / "runs").exists() or not list((log_dir / "runs").iterdir())
+    assert "secret-marker-123" not in read_log(log_dir)
+    assert "sql saved" not in read_log(log_dir)
+
+
+@pytest.mark.parametrize("value", ["0", "", "no", "false"])
+def test_falsey_flag_values_keep_dumps_off(log_dir, monkeypatch, value):
+    monkeypatch.setenv(applog.DUMP_ENV_VAR, value)
+    applog.log_conversion("SELECT 1", ConversionResult(sql="SELECT 1;"), "x")
+    assert not (log_dir / "runs").exists() or not list((log_dir / "runs").iterdir())
+
+
+def test_opted_in_dump_redacts_passwords(log_dir, monkeypatch):
+    monkeypatch.setenv(applog.DUMP_ENV_VAR, "1")
+    source = ("CREATE LOGIN bob WITH PASSWORD = 'hunter2-secret'; "
+              "SELECT 'Server=x;User Id=sa;Pwd=p4ss-word;' FROM t")
+    result = ConversionResult(sql="-- out password='another-secret'")
+    applog.log_conversion(source, result, "redact.sql")
+    dumped = "".join(p.read_text(encoding="utf-8") for p in (log_dir / "runs").glob("*.sql"))
+    assert "hunter2-secret" not in dumped
+    assert "p4ss-word" not in dumped
+    assert "another-secret" not in dumped
+    assert "CREATE LOGIN bob" in dumped          # the rest of the SQL stays diagnosable
+
+
 def test_run_dumps_are_pruned(log_dir, monkeypatch):
     """The folder must not grow without bound."""
+    monkeypatch.setenv(applog.DUMP_ENV_VAR, "1")
     monkeypatch.setattr(applog, "KEEP_RUNS", 3)
     for i in range(6):
         result = ConversionResult(sql=f"SELECT {i};")
@@ -121,6 +153,7 @@ def test_run_dumps_are_pruned(log_dir, monkeypatch):
 
 
 def test_oversized_input_is_not_dumped(log_dir, monkeypatch):
+    monkeypatch.setenv(applog.DUMP_ENV_VAR, "1")
     monkeypatch.setattr(applog, "MAX_DUMP_CHARS", 100)
     huge = "SELECT 1; " * 200
     applog.log_conversion(huge, ConversionResult(sql="x"), "big")
@@ -159,3 +192,13 @@ def test_dump_failure_does_not_break_logging(log_dir, monkeypatch):
     monkeypatch.setattr(applog, "_dump_run", boom)
     result = orchestrator.convert("SELECT 1")
     applog.log_conversion("SELECT 1", result, "x.sql")   # must not raise
+
+
+def test_redaction_leaves_ordinary_sql_alone_and_is_fast():
+    sql = "SELECT token, secret FROM t WHERE token = 1"
+    assert "FROM t" in applog._redact(sql)
+    assert applog._redact("select 1 as pwd from t") == "select 1 as pwd from t"
+    import time
+    t0 = time.perf_counter()
+    applog._redact("password" + " " * 200_000 + "x")
+    assert time.perf_counter() - t0 < 1.0

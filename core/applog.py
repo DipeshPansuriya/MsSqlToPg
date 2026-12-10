@@ -12,8 +12,12 @@ Two tiers:
   logs/runs/<stamp>-*.sql the full input and output SQL for that run. This is
                           what makes after-the-fact diagnosis actually possible
                           -- warning codes alone rarely explain a failure.
-                          Only the most recent KEEP_RUNS runs are retained, so
-                          the folder cannot grow without bound.
+                          OFF BY DEFAULT: pasted SQL can hold credentials or
+                          real data, so nothing but the compact log is written
+                          unless MSSQLTOPG_DUMP_SQL=1 is set. When on, password
+                          like values are redacted, inputs over MAX_DUMP_CHARS
+                          are skipped, and only the most recent KEEP_RUNS runs
+                          are retained, so the folder cannot grow without bound.
 
 Logging must NEVER break a conversion: every write is best-effort.
 """
@@ -24,6 +28,7 @@ import datetime as _dt
 import logging
 import logging.handlers
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -35,6 +40,13 @@ MAX_BYTES = 5 * 1024 * 1024
 BACKUP_COUNT = 3
 KEEP_RUNS = 20            # per-run SQL dumps retained
 MAX_DUMP_CHARS = 500_000  # refuse to dump absurdly large inputs
+DUMP_ENV_VAR = "MSSQLTOPG_DUMP_SQL"   # opt-in: "1"/"true"/"yes"/"on" keeps full SQL dumps
+
+# `password = 'x'`, `pwd=x;`, `PASSWORD N'x'`: blank the value, keep the key.
+_SECRET = re.compile(
+    r"""(?ix)\b(password|passwd|pwd|secret|token|api[_-]?key)\b
+        (?:[ \t]*[=:][ \t]*(?:N?'(?:[^']|'')*'|"[^"]*"|[^\s;,'")]+)
+          |[ \t]+N?'(?:[^']|'')*')""")
 
 _logger: logging.Logger | None = None
 _log_dir: Path | None = None
@@ -131,9 +143,18 @@ def log_conversion(source_sql: str, result: ConversionResult,
         pass  # logging must never break a conversion
 
 
+def dump_enabled() -> bool:
+    return os.environ.get(DUMP_ENV_VAR, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _redact(text: str) -> str:
+    return _SECRET.sub(lambda m: f"{m.group(1)} = '***'", text)
+
+
 def _dump_run(source_sql: str, result: ConversionResult) -> str | None:
-    """Write the full input/output SQL for this run, then prune old runs."""
-    if _log_dir is None:
+    """Write the (redacted) input/output SQL for this run, then prune old runs.
+    Only when the user opted in with MSSQLTOPG_DUMP_SQL=1."""
+    if _log_dir is None or not dump_enabled():
         return None
     if len(source_sql) > MAX_DUMP_CHARS:
         return None
@@ -141,8 +162,8 @@ def _dump_run(source_sql: str, result: ConversionResult) -> str | None:
         runs = _log_dir / "runs"
         runs.mkdir(parents=True, exist_ok=True)
         stamp = _file_stamp()
-        (runs / f"{stamp}-input.sql").write_text(source_sql, encoding="utf-8")
-        (runs / f"{stamp}-output.sql").write_text(result.sql, encoding="utf-8")
+        (runs / f"{stamp}-input.sql").write_text(_redact(source_sql), encoding="utf-8")
+        (runs / f"{stamp}-output.sql").write_text(_redact(result.sql), encoding="utf-8")
         _prune(runs)
         return str(runs / f"{stamp}-*.sql")
     except OSError:

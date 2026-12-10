@@ -1,0 +1,23 @@
+# Dependabot proposes updates for the pinned Python requirements and for the
+# commit-SHA-pinned GitHub Actions. A pip bump changes requirements*.txt; the CI
+# job "Confirm the lock matches the pinned requirements files" then fails until
+# requirements-ci.lock is regenerated (command in requirements-ci.in).
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      python-dependencies:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      github-actions:
+        patterns: ["*"]

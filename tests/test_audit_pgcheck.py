@@ -185,3 +185,35 @@ def test_check_run_rewrites_file_with_backup(tmp_path):
     again = pgcheck.run(tmp_path, dry_run=True)
     assert again.total("fixed") == 0                           # idempotent
     assert pgcheck.write_report(real).exists()
+
+
+# --------------------------------------------------------------------------
+# CSV export: spreadsheet formula injection
+# --------------------------------------------------------------------------
+
+import csv as _csv
+
+import pytest as _pytest
+
+
+@_pytest.mark.parametrize("lead", ["=", "+", "-", "@", "\t", "\r"])
+def test_csv_text_cells_cannot_start_a_formula(tmp_path, lead):
+    row = audit.AuditRow(f"{lead}cmd|' /C calc'!A0\\Q.cs", 3, f"{lead}EVIL", 10, False, ["x"], [])
+    report = audit.AuditReport(root=tmp_path)
+    report.rows.append(row)
+    out = audit.write_csv(report, tmp_path / "a.csv")
+    cells = list(_csv.reader(out.open(encoding="utf-8", newline="")))[1]
+    for text_cell in (cells[0], cells[2]):
+        assert text_cell[0] not in "=+-@\t\r"
+        assert text_cell.startswith("'")
+    assert cells[0].endswith("Q.cs") and "EVIL" in cells[2]      # content kept, only prefixed
+
+
+def test_csv_normal_cells_are_unchanged(tmp_path):
+    row = audit.AuditRow("Queries/Q.cs", 3, "GetOrders", 10, False, ["TOP n"], [])
+    report = audit.AuditReport(root=tmp_path)
+    report.rows.append(row)
+    cells = list(_csv.reader((audit.write_csv(report, tmp_path / "a.csv")).open(encoding="utf-8", newline="")))
+    assert len(cells) == 2
+    assert cells[1][0] == "Queries/Q.cs" and cells[1][2] == "GetOrders"
+    assert cells[1][8] == "TOP n"

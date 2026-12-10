@@ -13,25 +13,49 @@ the **real PostgreSQL grammar**, and reports what changed and what still needs
 attention.
 
 **Fully offline.** No network calls, no API keys, no query text ever leaves the
-machine. Safe to hand to anyone.
+machine.
 
 ## Latest release — v2.18.1
 
 **[Download `MsSqlToPg.exe`](https://github.com/DipeshPansuriya/MsSqlToPg/releases/download/v2.18.1/MsSqlToPg.exe)** — 16.9 MB, one file, no Python or prerequisites needed.
 
-```
-SHA-256  0b4305b6999fc66179e3412722e320929591f80e47500f5f7828e8438979581c
-```
+### Verifying a download
 
-Verify with `shasum -a 256 MsSqlToPg.exe` (macOS/Linux) or
-`Get-FileHash MsSqlToPg.exe -Algorithm SHA256` (Windows).
+The exe is **not code-signed**, so Windows SmartScreen may warn on first run.
+Check what you downloaded before running it.
 
-The binary is built on `windows-latest` by the
-[`Release` workflow](.github/workflows/release.yml) from the tagged source. The
-workflow runs the full test suite, builds with both load-bearing
-`--collect-all` flags, and smoke-tests a console twin built with identical flags
-— including a check that the bundle really prints `PostgreSQL syntax: VALID`, so
-a build without the real PostgreSQL parser cannot be published.
+**Releases built by the current workflow** (the first one after v2.18.1) carry
+two extra things, both produced by the `Release` workflow run itself, not typed
+by hand:
+
+- a `SHA256SUMS` asset next to the exe. Download both into one folder, then
+  `sha256sum -c SHA256SUMS` (Linux), `shasum -a 256 -c SHA256SUMS` (macOS), or
+  compare `(Get-FileHash MsSqlToPg.exe -Algorithm SHA256).Hash` with the line in
+  `SHA256SUMS` (Windows). This catches a corrupted or swapped download. It does
+  not prove who built the file, because `SHA256SUMS` sits in the same release.
+- a signed build-provenance attestation (GitHub artifact attestation). With the
+  [GitHub CLI](https://cli.github.com/):
+  `gh attestation verify MsSqlToPg.exe --repo DipeshPansuriya/MsSqlToPg`.
+  This proves the file was built by this repository's `Release` workflow from a
+  specific commit. It does not prove the source is free of bugs.
+
+**v2.18.1 predates both.** It has no `SHA256SUMS` and no attestation. GitHub
+shows the asset's SHA-256 on the release page; at the time of writing it was
+`0b4305b6999fc66179e3412722e320929591f80e47500f5f7828e8438979581c`. That value
+is repeated here for convenience, so treat the release page as the authority.
+
+### How the exe is built and tested
+
+It is built on `windows-latest` by the
+[`Release` workflow](.github/workflows/release.yml) from the tagged source, with
+dependencies installed from a hash-locked file (`requirements-ci.lock`). The
+workflow runs the full test suite, builds with both load-bearing `--collect-all`
+flags, and smoke-tests two things: a console twin built with identical flags
+(stdout checks, including `PostgreSQL syntax: VALID`, so a build without the
+real PostgreSQL parser cannot be published), and the real windowed
+`MsSqlToPg.exe` itself, checked through the run log and SQL dumps it writes
+beside the exe. The release job that publishes the files is separate from the
+build job and is the only one with write access to the repository.
 
 Optional schema hints (`boolean_columns.txt`, `column_types.txt`) are **not**
 shipped in the release — they describe *your* database. Generate them with
@@ -244,11 +268,16 @@ if that folder is read-only). **Open log folder** in the toolbar jumps there.
 | File | Contents |
 |---|---|
 | `MsSqlToPg.log` | One block per conversion: version, source, sizes, duration, syntax verdict, every warning with its line number. Rotates at 5 MB, keeps 3. |
-| `runs\<stamp>-input.sql` | The exact SQL that was converted |
-| `runs\<stamp>-output.sql` | The exact SQL produced |
+| `runs\<stamp>-input.sql` | The SQL that was converted (only with `MSSQLTOPG_DUMP_SQL=1`) |
+| `runs\<stamp>-output.sql` | The SQL produced (only with `MSSQLTOPG_DUMP_SQL=1`) |
 
-Only the last 20 runs are kept, so the folder cannot grow without bound. Inputs
-over 500,000 chars are not dumped.
+**Full SQL copies are off by default.** Pasted SQL can contain credentials,
+linked-server logins or real data, so the `runs\` files are written only when
+you set `MSSQLTOPG_DUMP_SQL=1`. Even then, values after `password`, `pwd`,
+`secret`, `token` or `api_key` are replaced with `'***'`. Only the last 20 runs
+are kept, so the folder cannot grow without bound, and inputs over 500,000
+chars are not dumped. `MsSqlToPg.log` itself holds sizes, verdicts and warnings,
+not the full SQL.
 
 The point is diagnosis after the fact: a problem can be investigated from the
 log alone, without re-running or re-pasting anything.
@@ -264,7 +293,7 @@ log alone, without re-running or re-pasting anything.
     [ERROR  ] L011: BYTEA came from T-SQL TIMESTAMP ... (line 4)
     [ERROR  ] L012: 'India Standard Time' is a Windows timezone name ... (line 18)
     [ERROR  ] L014: Date literal '31-07-2026' is DD-MM-YYYY ... (line 22)
-  sql saved: <logs>/runs/20260731-141801-921-*.sql
+  sql saved: <logs>/runs/20260731-141801-921-*.sql   (only when MSSQLTOPG_DUMP_SQL=1)
 uns60731-141801-921-*.sql
 ```
 
