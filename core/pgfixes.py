@@ -2149,7 +2149,7 @@ _LOOKUP_COMPARE_RE = re.compile(
     r"(?i)\b([\w.]*(?:ScreenName|EventCode|EventName|FlagType|ModuleName|UnitCode|"
     r"ConfigKey|KeyName|StatusCode|MessageType|DocumentType|ProductCode))\s*(?:=|<>|!=|IN\s*\()\s*'[^']*[A-Za-z][^']*'")
 _PLUS_LITERAL_RE = re.compile(r"'\+'")
-_TOCHAR_MASK_RE = re.compile(r"(?i)\bTO_(?:CHAR|DATE|TIMESTAMP)\s*\((?:[^()']|'(?:[^']|'')*'|\([^()]*\))*?,\s*'((?:[^']|'')*)'\s*\)")
+_TOCHAR_MASK_RE = re.compile(r"(?i)\bTO_(?:CHAR|DATE|TIMESTAMP)\s*\((?:[^()']|'(?:[^']|'')*'(?!')|\([^()]*\))*?,\s*'((?:[^']|'')*)'\s*\)")
 
 
 # L031 (v2.16.0): an application that text-replaces some names in the SQL before
