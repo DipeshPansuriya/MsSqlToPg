@@ -1,38 +1,26 @@
-## Description
-<!-- Please include a summary of the changes and related context -->
+## What and why
+<!-- One or two sentences. -->
 
-## Type of Change
-<!-- Delete options that are not relevant -->
+## How it was verified
+<!-- Commands with real output, not adjectives. -->
+```
+(build / test / lint / audit commands and results)
+```
 
-- [ ] Bug fix (non-breaking change which fixes an issue)
-- [ ] New feature (non-breaking change which adds functionality)
-- [ ] Breaking change (fix or feature that would cause existing functionality to change)
-- [ ] Documentation update
+## Quality
+- [ ] Build, lint, format, tests pass; no gate weakened (`|| true`, `continue-on-error`, lower threshold)
+- [ ] A new check is added to the branch ruleset in this PR
+- [ ] Docs match the code; a sentence about a control names the file that enforces it
 
-## Related Issues
-<!-- Link related issues here using #<issue-number> -->
-Closes #(issue)
-
-## How Has This Been Tested?
-<!-- Please describe the tests that you ran to verify your changes -->
-
-- [ ] Unit tests
-- [ ] Integration tests
-- [ ] Manual testing
-
-## Checklist:
-
-- [ ] My code follows the style guidelines of this project
-- [ ] I have performed a self-review of my own code
-- [ ] I have commented my code, particularly in hard-to-understand areas
-- [ ] I have made corresponding changes to the documentation
-- [ ] My changes generate no new warnings
-- [ ] I have added tests that prove my fix is effective or that my feature works
-- [ ] New and existing unit tests passed locally with my changes
-- [ ] Any dependent changes have been merged and published
-
-## Screenshots (if applicable)
-<!-- Add screenshots for UI changes or output examples -->
-
-## Additional Context
-<!-- Add any other context about the pull request here -->
+## Security (tick each class this change touches, name the id from the recurring-issue checklist)
+- [ ] RC-01 injection: user text reaching SQL, log, CSV, header, HTML or URL is escaped; hostile-value test added
+- [ ] RC-02 unbounded input: regex worst case tested, body and field size capped
+- [ ] RC-03 crypto and passwords: AEAD / Argon2id or scrypt, no ECB, no key as IV, nothing sensitive in URL or log
+- [ ] RC-04 secrets: no secret value in the diff, `.env` ignored, no default credential, app refuses to start on an empty secret
+- [ ] RC-05 authN/authZ: every new endpoint states its auth; identity from the token, not the body; default is closed
+- [ ] RC-06 errors: no exception text to the client, no empty catch, health checks really probe
+- [ ] RC-07 abuse: rate limit and lockout on public and login endpoints, tested on the real app
+- [ ] RC-08 supply chain: actions pinned to SHA, minimal `permissions:`, lock file updated
+- [ ] RC-09 dependencies: no vulnerable or EOL package or framework added; audit output pasted
+- [ ] RC-12 files and concurrency: atomic write, cleanup on error path, no race between processes
+- [ ] None of the above applies (say why in one line)
