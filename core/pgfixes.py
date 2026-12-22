@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 import sqlglot
 from sqlglot import expressions as exp
 
+from core.pgdialect import DapperPostgres
 from core import autofix, profile
 from core.autofix import Applied
 from core.models import Severity, Warning
@@ -1358,7 +1359,7 @@ def _as_timestamp(node):
 
 
 def _fill(template: str, **values):
-    tree = sqlglot.parse_one(template, read="postgres")
+    tree = sqlglot.parse_one(template, read=DapperPostgres)
     for col in list(tree.find_all(exp.Column)):
         key = col.name
         if key in values:
@@ -1592,8 +1593,11 @@ def fix_date_parts(expressions: list, original: str) -> Applied | None:
             for node in list(tree.find_all(cls)):
                 if not isinstance(node, cls) or node.this is None:
                     continue
+                operand = node.this
+                if isinstance(operand, exp.TsOrDsToDate):   # sqlglot's T-SQL wrapper
+                    operand = operand.this
                 node.replace(exp.Cast(
-                    this=exp.Extract(this=exp.var(part), expression=_as_timestamp(node.this)),
+                    this=exp.Extract(this=exp.var(part), expression=_as_timestamp(operand)),
                     to=exp.DataType.build("INT")))
                 count += 1
     if not count:
@@ -1839,12 +1843,18 @@ def fix_temp_tables(expressions: list, original: str) -> Applied | None:
                 count += 1
                 continue
         for drop in list(tree.find_all(exp.Drop)):
-            table = drop.this
-            if isinstance(table, exp.Table) and table.this is not None and \
-                    table.this.args.get("temporary"):
+            tables = drop.args.get("tables") or [drop.this]
+            temps = [t for t in tables if isinstance(t, exp.Table)
+                     and t.this is not None and t.this.args.get("temporary")]
+            if not temps:
+                continue
+            # IF EXISTS covers the whole statement, so only add it when every
+            # table is a #temp: a missing permanent table must still fail.
+            if len(temps) == len(tables):
                 drop.set("exists", True)
+            for table in temps:
                 table.set("db", exp.to_identifier("pg_temp"))
-                count += 1
+            count += 1
     if not count:
         return None
     return Applied("A040", count,

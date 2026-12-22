@@ -19,6 +19,8 @@ from dataclasses import dataclass
 
 from sqlglot import expressions as exp
 
+from core.pgdialect import DapperPostgres
+
 
 @dataclass(frozen=True)
 class Applied:
@@ -230,7 +232,7 @@ def fix_unsupported_builtins(expressions: list, original: str) -> Applied | None
             replacement = _BUILTIN_REPLACEMENTS.get(name)
             if not replacement or call.expressions:
                 continue    # only zero-argument forms are safe to swap
-            call.replace(sqlglot.parse_one(replacement, read="postgres"))
+            call.replace(sqlglot.parse_one(replacement, read=DapperPostgres))
             changed.append(f"{name}() -> {replacement}")
     if not changed:
         return None

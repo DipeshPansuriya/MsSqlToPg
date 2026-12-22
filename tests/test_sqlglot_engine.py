@@ -1,7 +1,7 @@
 """SQLGlot engine tests.
 
 These double as the regression guard against sqlglot upgrades: the pinned version
-is 30.14.0, and the assertions below encode the behaviour verified on 2026-07-30.
+is 30.39.0, and the assertions below encode the behaviour verified on 2026-12-22.
 Run this suite BEFORE bumping the pin.
 """
 

@@ -41,6 +41,7 @@ import re
 import sqlglot
 from sqlglot import exp
 
+from core.pgdialect import DapperPostgres
 from core import profile, schema_hints
 
 _NUMERIC = {"integer", "numeric"}
@@ -134,6 +135,7 @@ def _branch_selects(query) -> list:
 
 def _is_interval(node) -> bool:
     """INTERVAL '1 MINUTE', or INTERVAL '1 MINUTE' * n (how DATEADD with a variable amount converts)."""
+    node = node.unnest()   # sqlglot parenthesises `col + (INTERVAL ... * n)` inside a comparison
     if isinstance(node, exp.Mul):
         return isinstance(node.left, exp.Interval) or isinstance(node.right, exp.Interval)
     return isinstance(node, exp.Interval)
@@ -419,7 +421,7 @@ def _projection_span(sql: str, mask: str, item) -> tuple[int, int] | None:
 def apply(sql: str) -> tuple[str, int]:
     """Returns (sql, number of conversions made explicit)."""
     try:
-        trees = [t for t in sqlglot.parse(sql, read="postgres") if t is not None]
+        trees = [t for t in sqlglot.parse(sql, read=DapperPostgres) if t is not None]
     except Exception:
         return sql, 0
     try:
@@ -740,7 +742,8 @@ def _date_add_edit(sql: str, mask: str, add, R: Resolver, edits: list) -> None:
     (a recursive CTE refuses the mismatch: 'column has type date in non-recursive term')."""
     if not isinstance(add.left, exp.Column) or _norm(R.expr(add.left)) != "date":
         return
-    interval = add.right.left if isinstance(add.right, exp.Mul) else add.right
+    amount = add.right.unnest()
+    interval = amount.left if isinstance(amount, exp.Mul) else amount
     if not isinstance(interval, exp.Interval):
         return
     unit = str(interval.args.get("unit") or "").lower()
@@ -750,15 +753,20 @@ def _date_add_edit(sql: str, mask: str, add, R: Resolver, edits: list) -> None:
     sp = _span(add.left)
     if not sp:
         return
-    m = re.compile(r"\s*\+\s*INTERVAL\s*'[^']*'(?:\s*(?:DAYS?|WEEKS?|MONTHS?|YEARS?)\b)?", re.I).match(mask, sp[1] + 1)
+    m = re.compile(r"\s*\+\s*(\(\s*)?INTERVAL\s*'[^']*'(?:\s*(?:DAYS?|WEEKS?|MONTHS?|YEARS?)\b)?", re.I).match(mask, sp[1] + 1)
     if not m:
         return
     end = m.end() - 1
-    if isinstance(add.right, exp.Mul):
-        tail = _last_end(add.right.right)
-        if tail is None or not re.fullmatch(r"\s*\*\s*", mask[m.end():_first_start(add.right.right) or 0]):
+    if isinstance(amount, exp.Mul):
+        tail = _last_end(amount.right)
+        if tail is None or not re.fullmatch(r"\s*\*\s*", mask[m.end():_first_start(amount.right) or 0]):
             return
         end = tail
+    if m.group(1):
+        closing = re.compile(r"\s*\)").match(mask, end + 1)
+        if not closing:
+            return
+        end = closing.end() - 1
     edits.append(_wrap(sql, (sp[0], end), "CAST(", " AS DATE)"))
 
 
@@ -909,7 +917,17 @@ def _compared_family(R: Resolver, node) -> str | None:
     return family if family in _PARAM_CAST_TYPE or family == "text" else None
 
 
+def _date_add_in_parens(node) -> bool:
+    """`(col + INTERVAL ...)`: sqlglot parenthesises a converted DATEADD inside a comparison."""
+    return (isinstance(node, exp.Paren) and isinstance(node.this, (exp.Add, exp.Sub))
+            and _is_interval(node.this.right))
+
+
 def _node_start(mask: str, node) -> int | None:
+    if _date_add_in_parens(node):
+        inner = _node_start(mask, node.this)
+        m = re.compile(r"\(\s*$").search(mask, 0, inner) if inner is not None else None
+        return m.start() if m else None
     start = _first_start(node)
     if start is None and isinstance(node, exp.Func):
         sp = _expr_call_span(mask, node)
@@ -918,6 +936,14 @@ def _node_start(mask: str, node) -> int | None:
 
 
 def _node_end(mask: str, node) -> int | None:
+    if _date_add_in_parens(node):
+        start = _node_start(mask, node)
+        depth = 0
+        for i in range(start, len(mask)) if start is not None else ():
+            depth += {"(": 1, ")": -1}.get(mask[i], 0)
+            if not depth:
+                return i
+        return None
     end = _last_end(node)
     if end is None and isinstance(node, exp.Func):
         sp = _expr_call_span(mask, node)
@@ -969,7 +995,7 @@ def cast_params(sql: str) -> tuple[str, int]:
     """A061. Returns (sql, number of parameters cast). Never raises: a parse problem changes nothing."""
     from core import pgfixes
     try:
-        trees = [t for t in sqlglot.parse(sql, read="postgres") if t is not None]
+        trees = [t for t in sqlglot.parse(sql, read=DapperPostgres) if t is not None]
         R = Resolver(trees)
     except Exception:
         return sql, 0

@@ -28,6 +28,7 @@ import re
 import sqlglot
 from sqlglot import expressions as exp
 
+from core.pgdialect import DapperPostgres
 from core import validator
 from core.models import Severity, Warning
 from core.pgfixes import code_mask
@@ -84,7 +85,7 @@ def _table_key(text: str) -> tuple[str, ...]:
 
 def _outer_reads_whole_table(stmt_sql: str, table: tuple[str, ...]) -> bool:
     try:
-        tree = sqlglot.parse_one(validator._mask_dapper_parameters(stmt_sql), read="postgres")
+        tree = sqlglot.parse_one(validator._mask_dapper_parameters(stmt_sql), read=DapperPostgres)
     except Exception:
         return False
     if not isinstance(tree, exp.Select) or any(tree.args.get(k) for k in _OUTER_BLOCKERS):
