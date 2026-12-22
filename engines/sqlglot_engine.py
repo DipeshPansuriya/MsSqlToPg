@@ -160,6 +160,13 @@ def convert(sql: str, ctx=None) -> ConversionResult:
                 sql, expressions, note = rescue
                 pre_applied.append(note)
 
+    # A top-level alias is a bare expression (`RETURNING x` after a `;` reads
+    # as `RETURNING AS x`), never a statement. Refuse rather than emit it.
+    if any(isinstance(t, exp.Alias) for t in expressions):
+        result.duration_ms = int((time.perf_counter() - started) * 1000)
+        return result.fail(
+            "SG-PARSE", "Could not parse the input SQL: part of it is not a statement.")
+
     # ---- Auto-fixes --------------------------------------------------------
     # Correct unambiguous defects on the AST before generating PostgreSQL.
     # Every fix is disclosed below -- nothing is changed silently. The v2.13.0
@@ -174,6 +181,14 @@ def convert(sql: str, ctx=None) -> ConversionResult:
             [t for t in expressions if t is not None], sql)
     except Exception:
         ast_notes = []
+
+    # CONVERT that reaches generation: sqlglot would render it as TRY_CAST and
+    # report it as dropped on postgres. It is a plain CAST (L006 already warns
+    # about TRY_CONVERT).
+    for tree in expressions:
+        if tree is not None:
+            for node in tree.find_all(exp.Convert):
+                node.set("strict", True)
 
     # ---- Pass 1: detection -----------------------------------------------
     # UnsupportedError is a GENERATION failure -- partial output does exist, so

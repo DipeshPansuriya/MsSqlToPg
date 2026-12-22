@@ -20,6 +20,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from core.pgdialect import DapperPostgres
 from core.linter import mask_literals
 from core.models import Severity, Warning
 
@@ -118,7 +119,7 @@ def describe(statement: str) -> str:
     try:
         import sqlglot
         from sqlglot import expressions as exp
-        tree = sqlglot.parse_one(statement, read="postgres")
+        tree = sqlglot.parse_one(statement, read=DapperPostgres)
     except Exception:
         return _describe_by_keyword(statement)
     if tree is None:
@@ -298,7 +299,7 @@ def stats(original: str, converted: str) -> dict[str, object]:
     try:
         import sqlglot
         from sqlglot import expressions as exp
-        trees = sqlglot.parse(converted, read="postgres")
+        trees = sqlglot.parse(converted, read=DapperPostgres)
         tables, joins, ctes = set(), 0, 0
         for tree in trees:
             if tree is None:
